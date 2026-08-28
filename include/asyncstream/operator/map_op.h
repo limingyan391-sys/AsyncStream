@@ -10,12 +10,12 @@ namespace asyncstream {
 
 using MapFunc = std::function<void(const Record& in, Record& out)>;
 
-class MapOperator {
+class MapOperator : public StreamOperator {
 public:
     MapOperator(std::string name, MapFunc func);
     virtual ~MapOperator();
-    virtual void Run();
-    virtual void Stop();
+    void Run() override;
+    void Stop() override;
     void SetUpstream(void* op) { upstream_ = op; }
     void SetDownstream(void* op) { downstream_ = op; }
     void SetDownstreamInput(RingBuffer* buf) { downstream_input_ = buf; }

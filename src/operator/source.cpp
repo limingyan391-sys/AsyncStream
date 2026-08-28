@@ -66,4 +66,13 @@ bool FileLineSource::Next(Record& record) {
     return true;
 }
 
+VectorSource::VectorSource(const std::string& name, std::vector<Record> records)
+    : Source(name), records_(std::move(records)) {}
+
+bool VectorSource::Next(Record& record) {
+    if (current_ >= records_.size()) return false;
+    record = records_[current_++];
+    return true;
+}
+
 } // namespace asyncstream

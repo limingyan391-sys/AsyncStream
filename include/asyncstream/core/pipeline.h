@@ -16,6 +16,7 @@ public:
     ~Pipeline();
     void AddSource(Source* source);
     void AddSink(Sink* sink);
+    void AddOperator(StreamOperator* op);
     bool Validate();
     void Start();
     void Stop();
@@ -23,6 +24,7 @@ private:
     Executor executor_;
     std::vector<Source*> sources_;
     std::vector<Sink*> sinks_;
+    std::vector<StreamOperator*> operators_;
     bool running_ = false;
 };
 } // namespace asyncstream

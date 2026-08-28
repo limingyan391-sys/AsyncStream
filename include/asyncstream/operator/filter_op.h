@@ -10,12 +10,12 @@ namespace asyncstream {
 
 using FilterFunc = std::function<bool(const Record&)>;
 
-class FilterOperator {
+class FilterOperator : public StreamOperator {
 public:
     FilterOperator(std::string name, FilterFunc func);
     ~FilterOperator();
-    void Run();
-    void Stop();
+    void Run() override;
+    void Stop() override;
     void SetUpstream(void* op) { upstream_ = op; }
     void SetDownstream(void* op) { downstream_ = op; }
     void SetDownstreamInput(RingBuffer* buf) { downstream_input_ = buf; }

@@ -16,13 +16,13 @@ struct WindowResult {
 
 using WindowAggFunc = std::function<std::string(const std::vector<Record>&)>;
 
-class WindowOperator {
+class WindowOperator : public StreamOperator {
 public:
     enum class WindowType { TUMBLING, SLIDING };
     WindowOperator(std::string name, WindowType type, int64_t window_size_ms, int64_t slide_ms = 0);
     ~WindowOperator();
-    void Run();
-    void Stop();
+    void Run() override;
+    void Stop() override;
     void SetUpstream(void* op) { upstream_ = op; }
     void SetDownstream(void* op) { downstream_ = op; }
     void SetDownstreamInput(RingBuffer* buf) { downstream_input_ = buf; }
@@ -48,6 +48,7 @@ private:
 
 WindowAggFunc CountAggregator();
 WindowAggFunc SumAggregator();
+WindowAggFunc AvgAggregator();
 WindowAggFunc ConcatAggregator();
 
 } // namespace asyncstream

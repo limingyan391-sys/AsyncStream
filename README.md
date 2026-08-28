@@ -67,11 +67,14 @@ public:
 
 | 算子 | 说明 |
 |------|------|
-| **Source** | 数据源基类，支持 SequenceSource（序列生成）、FileLineSource（文件读取） |
+| **Source** | 数据源基类，支持 SequenceSource（序列生成）、FileLineSource（文件读取）、VectorSource（内存回放） |
 | **MapOperator** | 1:1 变换算子，支持 ToUpperCase 等内置变换，可自定义 MapFunc |
+| **FlatMapOperator** | 1:N 展开算子（如分词），通过 emit 回调向下游发射多条记录 |
 | **FilterOperator** | 过滤算子，支持 GreaterThan、Contains 等谓词，可自定义 FilterFunc |
-| **WindowOperator** | 窗口聚合算子，支持 TUMBLING（滚动窗口），Count/Sum/Concat 聚合器 |
+| **WindowOperator** | 窗口聚合算子，支持 TUMBLING（滚动窗口），Count/Sum/Avg/Concat 聚合器 |
 | **Sink** | 输出算子，支持 PrintSink（标准输出打印）、CollectSink（内存收集） |
+
+所有中间算子继承公共接口 `StreamOperator`（`Run()`/`Stop()`），通过 `Pipeline::AddOperator()` 注册，由 Pipeline 统一启动与停止。
 
 ### 窗口聚合 (Window)
 
@@ -96,10 +99,11 @@ AsyncStream/
 │   │   ├── executor.h       # 线程池执行器
 │   │   └── pipeline.h       # 流水线编排
 │   └── operator/
-│       ├── source.h         # 数据源基类 + SequenceSource + FileLineSource
+│       ├── source.h         # 数据源基类 + SequenceSource + FileLineSource + VectorSource
 │       ├── map_op.h         # Map 变换算子 + ToUpperCase
+│       ├── flat_map_op.h    # FlatMap 展开算子 + SplitWords
 │       ├── filter_op.h      # Filter 过滤算子 + GreaterThan/Contains
-│       ├── window_op.h      # 窗口聚合算子 + Count/Sum/Concat
+│       ├── window_op.h      # 窗口聚合算子 + Count/Sum/Avg/Concat
 │       └── sink.h           # 输出算子 + PrintSink/CollectSink
 ├── src/
 │   ├── core/
@@ -109,6 +113,7 @@ AsyncStream/
 │   └── operator/
 │       ├── source.cpp
 │       ├── map_op.cpp
+│       ├── flat_map_op.cpp
 │       ├── filter_op.cpp
 │       ├── window_op.cpp
 │       └── sink.cpp
@@ -116,7 +121,7 @@ AsyncStream/
 │   ├── word_count.cpp       # 实时词频统计 Demo
 │   └── sensor_avg.cpp       # 多传感器均值 Demo
 └── tests/
-    └── test_all.cpp         # 9 个单元测试
+    └── test_all.cpp         # 12 个单元测试
 ```
 
 ## 快速开始
@@ -148,15 +153,15 @@ build\test_all.exe
 --- Core ---
   RingBuffer push/pop ...   RingBuffer full ...   Backpressure ...
 --- Functions ---
-  Map upper ...   Filter by length ...   CountAgg ...   SumAgg ...
+  Map upper ...   Filter by length ...   CountAgg ...   SumAgg ...   AvgAgg ...
 --- Operators ---
-  CollectSink ...   WindowOperation ...
-=== 9 pass, 0 fail ===
+  CollectSink ...   WindowOperation ...   FlatMap split ...   VectorSource ...
+=== 12 pass, 0 fail ===
 ```
 
 ### 词频统计 Demo（Word Count）
 
-生成 30 个句子 → 切分为单词 → 按 2 秒滚动窗口统计词频：
+真实算子流水线：`VectorSource → FlatMap(分词) → Window(2s 计数) → CollectSink`，生成 30 个句子、按事件时间回放，2 秒滚动窗口统计词频：
 
 ```bash
 build\word_count.exe
@@ -164,23 +169,24 @@ build\word_count.exe
 
 预期输出片段：
 ```
-=== AsyncStream Word Count Demo ===
+=== AsyncStream Word Count (real operator pipeline) ===
+Pipeline: VectorSource -> FlatMap(split) -> Window(2s count) -> CollectSink
 
---- Top Words ---
-[result] the = count=12
-[result] stream = count=10
-[result] from = count=8
-[result] is = count=8
-[result] brown = count=5
-[result] distributed = count=5
-[result] fox = count=5
-...
-Demo complete!
+--- Word counts per window ---
+  the w[...,...]=15
+  stream w[...,...]=12
+  from w[...,...]=9
+  is w[...,...]=9
+  brown w[...,...]=6
+  distributed w[...,...]=6
+  ...
+
+Demo complete! Collected 42 word-window results
 ```
 
 ### 传感器均值 Demo（Sensor Avg）
 
-3 个传感器 × 15 次采样 → 按 3 秒滚动窗口计算温度均值：
+真实算子流水线：`VectorSource → Window(3s 均值) → CollectSink`，3 个传感器 × 45 次采样，按事件时间回放，3 秒滚动窗口计算温度均值：
 
 ```bash
 build\sensor_avg.exe
@@ -188,13 +194,16 @@ build\sensor_avg.exe
 
 预期输出片段：
 ```
-=== AsyncStream Sensor Avg Demo ===
-[avg] sensor_1 avg=21.98 n=5 window=[...,...]
-[avg] sensor_2 avg=24.98 n=5 window=[...,...]
-[avg] sensor_3 avg=24.38 n=4 window=[...,...]
-[avg] sensor_1 avg=26.10 n=10 window=[...,...]
-...
-Sensor demo complete!
+=== AsyncStream Sensor Avg (real operator pipeline) ===
+Pipeline: VectorSource -> Window(3s avg) -> CollectSink
+
+--- 3-second average per sensor ---
+  [avg] sensor_1 w[...,...]=avg=24.20 n=6
+  [avg] sensor_2 w[...,...]=avg=26.70 n=6
+  [avg] sensor_3 w[...,...]=avg=27.60 n=5
+  ...
+
+Sensor demo complete! 6 window results
 ```
 
 ## 设计要点
@@ -223,6 +232,7 @@ window_end   = window_start + window_size
 | 版本 | 日期 | 说明 |
 |------|------|------|
 | v1.0 | 2026-07 | 初始版本：RingBuffer + 背压 + 算子链 + 窗口聚合 + 双 Demo |
+| v1.1 | 2026-08 | 新增 FlatMapOperator/VectorSource/AvgAggregator 与 StreamOperator 基类，Demo 改为真实算子流水线，修复窗口分桶聚合 |
 
 ## License
 

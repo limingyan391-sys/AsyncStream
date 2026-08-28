@@ -1,4 +1,6 @@
 #include "../../include/asyncstream/operator/window_op.h"
+#include <algorithm>
+#include <cstdio>
 #include <sstream>
 #include <thread>
 #include <chrono>
@@ -28,8 +30,15 @@ void WindowOperator::Run() {
                 if (!r) continue; found = true;
                 TimestampMs ws = AlignWindow(r->timestamp_ms);
                 TimestampMs we = ws + window_size_ms_;
-                windows_[r->key].push_back({ws, we, {}});
-                windows_[r->key].back().records.push_back(std::move(*r));
+                auto& buckets = windows_[r->key];
+                auto it = std::find_if(buckets.begin(), buckets.end(),
+                    [ws](const WindowBucket& b) { return b.window_start == ws; });
+                if (it == buckets.end()) {
+                    buckets.push_back({ws, we, {}});
+                    buckets.back().records.push_back(std::move(*r));
+                } else {
+                    it->records.push_back(std::move(*r));
+                }
                 delete r; r = nullptr;
             }
             auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -74,6 +83,17 @@ WindowAggFunc SumAggregator() {
     return [](const std::vector<Record>& records) -> std::string {
         int64_t sum = 0; for (auto& r : records) { try { sum += std::stoll(r.value); } catch (...) {} }
         return std::to_string(sum);
+    };
+}
+
+WindowAggFunc AvgAggregator() {
+    return [](const std::vector<Record>& records) -> std::string {
+        double sum = 0; int n = 0;
+        for (auto& r : records) { try { sum += std::stod(r.value); n++; } catch (...) {} }
+        char buf[64];
+        if (n > 0) snprintf(buf, sizeof(buf), "avg=%.2f n=%d", sum / n, n);
+        else snprintf(buf, sizeof(buf), "avg=0 n=0");
+        return buf;
     };
 }
 

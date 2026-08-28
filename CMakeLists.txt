@@ -9,6 +9,7 @@ add_library(asyncstream_core STATIC
     src/core/executor.cpp
     src/core/pipeline.cpp
     src/operator/source.cpp
+    src/operator/flat_map_op.cpp
     src/operator/map_op.cpp
     src/operator/filter_op.cpp
     src/operator/window_op.cpp

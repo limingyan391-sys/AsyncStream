@@ -2,6 +2,7 @@
 #define ASYNCSTREAM_OPERATOR_SOURCE_H
 #include "../core/types.h"
 #include <string>
+#include <vector>
 #include <thread>
 #include <atomic>
 
@@ -44,6 +45,15 @@ public:
 private:
     FILE* file_ = nullptr;
     std::string filepath_;
+};
+
+class VectorSource : public Source {
+public:
+    VectorSource(const std::string& name, std::vector<Record> records);
+    bool Next(Record& record) override;
+private:
+    std::vector<Record> records_;
+    size_t current_ = 0;
 };
 
 } // namespace asyncstream

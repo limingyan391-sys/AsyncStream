@@ -70,6 +70,13 @@ enum class OperatorStatus {
     INIT = 0, RUNNING = 1, STOPPED = 2, ERROR = 3
 };
 
+class StreamOperator {
+public:
+    virtual ~StreamOperator() = default;
+    virtual void Run() = 0;
+    virtual void Stop() = 0;
+};
+
 using SourceFunc = std::function<bool(Record&)>;
 
 } // namespace asyncstream

@@ -1,5 +1,6 @@
 #include "asyncstream/core/types.h"
 #include "asyncstream/operator/source.h"
+#include "asyncstream/operator/flat_map_op.h"
 #include "asyncstream/operator/map_op.h"
 #include "asyncstream/operator/filter_op.h"
 #include "asyncstream/operator/sink.h"
@@ -98,14 +99,42 @@ void test_window_align() {
     t_pass++;
 }
 
+void test_flatmap_split() {
+    TEST("FlatMap split");
+    int emitted = 0;
+    SplitWords()(Record("k", "the quick fox", 0), [&](Record&&) { emitted++; });
+    CHECK(emitted == 3, "3 words");
+    t_pass++;
+}
+
+void test_vector_source() {
+    TEST("VectorSource");
+    std::vector<Record> rs;
+    rs.emplace_back("a", "1", 0);
+    rs.emplace_back("b", "2", 1);
+    VectorSource src("t", std::move(rs));
+    Record r;
+    CHECK(src.Next(r) && r.key == "a", "a");
+    CHECK(src.Next(r) && r.key == "b", "b");
+    CHECK(!src.Next(r), "end");
+    t_pass++;
+}
+
+void test_avg_agg() {
+    TEST("AvgAgg");
+    auto f = AvgAggregator();
+    CHECK(f({{"a","10",0},{"a","20",0},{"a","30",0}}).find("avg=20.00") != std::string::npos, "avg");
+    t_pass++;
+}
+
 int main() {
     std::cout << "=== AsyncStream Tests ===\n";
     std::cout << "\n--- Core ---\n";
     test_ring_buffer(); test_ring_buffer_full(); test_backpressure();
     std::cout << "\n--- Functions ---\n";
-    test_map_upper(); test_filter_by_length(); test_count_agg(); test_sum_agg();
+    test_map_upper(); test_filter_by_length(); test_count_agg(); test_sum_agg(); test_avg_agg();
     std::cout << "\n--- Operators ---\n";
-    test_collect_sink(); test_window_align();
+    test_collect_sink(); test_window_align(); test_flatmap_split(); test_vector_source();
     std::cout << "\n=== " << t_pass << " pass, " << t_fail << " fail ===\n";
     return t_fail > 0 ? 1 : 0;
 }
