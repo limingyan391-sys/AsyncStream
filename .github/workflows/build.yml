@@ -1,0 +1,22 @@
+name: Build & Test
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j2
+      - name: Run unit tests
+        run: timeout 60 ./build/test_all
+      - name: Run word_count demo
+        run: timeout 30 ./build/word_count
+      - name: Run sensor_avg demo
+        run: timeout 30 ./build/sensor_avg

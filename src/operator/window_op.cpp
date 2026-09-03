@@ -1,9 +1,9 @@
 #include "../../include/asyncstream/operator/window_op.h"
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
+#include <limits>
 #include <sstream>
-#include <thread>
-#include <chrono>
 
 namespace asyncstream {
 
@@ -12,6 +12,7 @@ WindowOperator::WindowOperator(std::string name, WindowType type, int64_t window
     if (type_ == WindowType::TUMBLING) slide_ms_ = window_size_ms_;
     if (slide_ms_ <= 0) slide_ms_ = window_size_ms_;
     input_ = std::make_unique<RingBuffer>(1024);
+    input_gate_ = std::make_unique<BackpressureGate>(64);
     aggregator_ = CountAggregator();
 }
 
@@ -21,58 +22,83 @@ int64_t WindowOperator::AlignWindow(TimestampMs ts) const { return (ts / window_
 
 void WindowOperator::Run() {
     status_.store(OperatorStatus::RUNNING);
-    thread_ = std::thread([this] {
-        Record* r = nullptr;
-        TimestampMs last_check = 0;
-        while (status_.load() == OperatorStatus::RUNNING) {
-            bool found = false;
-            while (input_->TryPop(&r)) {
-                if (!r) continue; found = true;
-                TimestampMs ws = AlignWindow(r->timestamp_ms);
-                TimestampMs we = ws + window_size_ms_;
-                auto& buckets = windows_[r->key];
-                auto it = std::find_if(buckets.begin(), buckets.end(),
-                    [ws](const WindowBucket& b) { return b.window_start == ws; });
-                if (it == buckets.end()) {
-                    buckets.push_back({ws, we, {}});
-                    buckets.back().records.push_back(std::move(*r));
-                } else {
-                    it->records.push_back(std::move(*r));
-                }
-                delete r; r = nullptr;
+    Record* in = nullptr;
+    TimestampMs last_check = 0;
+    while (status_.load() == OperatorStatus::RUNNING) {
+        bool data = false;
+        while (input_->TryPop(&in)) {
+            data = true;
+            ReturnCredit(input_gate_.get());
+            if (!in) continue;
+            TimestampMs ws = AlignWindow(in->timestamp_ms);
+            // A record that targets an already-emitted window is late: drop it
+            // so it can never double-count or resurrect a fired bucket.
+            auto fired = fired_window_start_.find(in->key);
+            if (fired != fired_window_start_.end() && ws <= fired->second) {
+                ++dropped_late_;
+                delete in; in = nullptr;
+                continue;
             }
-            auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
-            if (now - last_check > 100) {
-                last_check = now;
-                for (auto& [k, buckets] : windows_) {
-                    for (auto& b : buckets) {
-                        if (b.window_end < now && !b.records.empty()) {
-                            std::string agg = aggregator_(b.records);
-                            Record out;
-                            out.key = k;
-                            out.value = "w[" + std::to_string(b.window_start) + "," + std::to_string(b.window_end) + "]=" + agg;
-                            out.timestamp_ms = b.window_end;
-                            b.records.clear();
-                            if (downstream_input_) {
-                                auto* ptr = new Record(std::move(out));
-                                while (!downstream_input_->TryPush(ptr)) {
-                                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                                }
-                            }
-                        }
-                    }
-                }
+            TimestampMs we = ws + window_size_ms_;
+            auto& buckets = windows_[in->key];
+            auto it = std::find_if(buckets.begin(), buckets.end(),
+                [ws](const WindowBucket& b) { return b.window_start == ws; });
+            if (it == buckets.end()) {
+                buckets.push_back({ws, we, {}});
+                buckets.back().records.push_back(std::move(*in));
+            } else {
+                it->records.push_back(std::move(*in));
             }
-            if (!found) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            delete in; in = nullptr;
         }
-        status_.store(OperatorStatus::STOPPED);
-    });
+        TimestampMs now = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (now - last_check >= 100) {
+            last_check = now;
+            if (!FireDue(now)) break; // stage stopped while emitting
+        }
+        if (!data) StreamSleep(1);
+    }
+    status_.store(OperatorStatus::STOPPED);
+}
+
+bool WindowOperator::FireDue(TimestampMs now) {
+    for (auto it = windows_.begin(); it != windows_.end();) {
+        const std::string& key = it->first;
+        auto& buckets = it->second;
+        bool fired_any = false;
+        int64_t max_fired = std::numeric_limits<int64_t>::min();
+        for (size_t i = buckets.size(); i-- > 0;) {
+            WindowBucket& b = buckets[i];
+            if (b.window_end >= now || b.records.empty()) continue;
+            std::string agg = aggregator_(b.records);
+            Record out;
+            out.key = key;
+            out.value = "w[" + std::to_string(b.window_start) + "," + std::to_string(b.window_end) + "]=" + agg;
+            out.timestamp_ms = b.window_end;
+            if (downstream_input_) {
+                auto* ptr = new Record(std::move(out));
+                if (!Emit(downstream_input_, downstream_gate_, ptr, status_)) return false;
+            }
+            max_fired = std::max(max_fired, b.window_start);
+            fired_any = true;
+            buckets.erase(buckets.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+        if (fired_any) {
+            auto fired = fired_window_start_.find(key);
+            if (fired == fired_window_start_.end()) fired_window_start_.emplace(key, max_fired);
+            else fired->second = std::max(fired->second, max_fired);
+        }
+        // Reclaim the key entry once nothing is left open so a long-running
+        // stream never grows unboundedly.
+        if (buckets.empty()) it = windows_.erase(it);
+        else ++it;
+    }
+    return true;
 }
 
 void WindowOperator::Stop() {
     status_.store(OperatorStatus::STOPPED);
-    if (thread_.joinable()) thread_.join();
 }
 
 WindowAggFunc CountAggregator() {

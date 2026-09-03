@@ -21,6 +21,7 @@ int main() {
     std::mt19937 rng(42);
     auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
+    now -= now % 3000LL; // align to the 3s window boundary for a deterministic demo
     for (int i = 0; i < 45; i++) {
         int sensor_id = (i % 3) + 1;
         double temp = 20.0 + (rng() % 100) / 10.0;
@@ -35,9 +36,9 @@ int main() {
     RingBuffer sink_buf(1024);
 
     window.SetAggregator(AvgAggregator());
-    source.SetDownstreamInput(window.Input());
+    source.SetDownstreamInput(window.Input(), window.InputGate());
     sink.SetUpstreamInput(&sink_buf);
-    window.SetDownstreamInput(&sink_buf);
+    window.SetDownstreamInput(&sink_buf, sink.InputGate());
 
     Pipeline pipeline;
     pipeline.AddSource(&source);

@@ -3,11 +3,12 @@
 #include "../core/types.h"
 #include <string>
 #include <vector>
-#include <thread>
 #include <atomic>
 
 namespace asyncstream {
 
+// Data source. Pushes heap-allocated Records into the downstream operator's
+// input ring buffer after acquiring credit from the downstream gate.
 class Source {
 public:
     explicit Source(std::string name);
@@ -15,18 +16,16 @@ public:
     virtual bool Next(Record& record) = 0;
     void Run();
     void Stop();
-    void SetDownstream(void* op) { downstream_ = op; }
-    void SetDownstreamInput(RingBuffer* buf) { downstream_input_ = buf; }
-    void* GetDownstream() const { return downstream_; }
-    BackpressureGate* Backpressure() { return bp_.get(); }
+    void SetDownstreamInput(RingBuffer* buf, BackpressureGate* gate) {
+        downstream_input_ = buf;
+        downstream_gate_ = gate;
+    }
     const std::string& Name() const { return name_; }
-    OperatorStatus Status() const { return status_; }
+    OperatorStatus Status() const { return status_.load(); }
 protected:
     std::string name_;
-    std::unique_ptr<BackpressureGate> bp_;
     RingBuffer* downstream_input_ = nullptr;
-    void* downstream_ = nullptr;
-    std::thread thread_;
+    BackpressureGate* downstream_gate_ = nullptr;
     std::atomic<OperatorStatus> status_{OperatorStatus::INIT};
 };
 

@@ -1,4 +1,5 @@
 #include "asyncstream/core/types.h"
+#include "asyncstream/core/pipeline.h"
 #include "asyncstream/operator/source.h"
 #include "asyncstream/operator/flat_map_op.h"
 #include "asyncstream/operator/map_op.h"
@@ -8,13 +9,19 @@
 #include <iostream>
 #include <thread>
 #include <chrono>
-#include <cstdlib>
+#include <vector>
+#include <string>
 
 static int t_pass = 0, t_fail = 0;
 #define CHECK(c, m) do { if (!(c)) { std::cout << "FAIL: " << m << std::endl; t_fail++; return; } } while(0)
 #define TEST(n) std::cout << "  " << n << " ... "
 
 using namespace asyncstream;
+
+static TimestampMs WallMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
 
 void test_ring_buffer() {
     TEST("RingBuffer push/pop");
@@ -89,13 +96,10 @@ void test_sum_agg() {
     t_pass++;
 }
 
-void test_window_align() {
-    TEST("WindowOperation");
-    WindowOperator w("test", WindowOperator::WindowType::TUMBLING, 1000);
-    RingBuffer input(1024);
-    // Push a record
-    input.TryPush(new Record("k","v",500));
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+void test_avg_agg() {
+    TEST("AvgAgg");
+    auto f = AvgAggregator();
+    CHECK(f({{"a","10",0},{"a","20",0},{"a","30",0}}).find("avg=20.00") != std::string::npos, "avg");
     t_pass++;
 }
 
@@ -120,10 +124,76 @@ void test_vector_source() {
     t_pass++;
 }
 
-void test_avg_agg() {
-    TEST("AvgAgg");
-    auto f = AvgAggregator();
-    CHECK(f({{"a","10",0},{"a","20",0},{"a","30",0}}).find("avg=20.00") != std::string::npos, "avg");
+// 300 records > the 64-credit gate of every hop. Regression: before the
+// full-chain credit wiring, no consumer returned credits and the source
+// stalled after 64 records, silently dropping the rest.
+void test_pipeline_throughput() {
+    TEST("Full-chain backpressure");
+    std::vector<Record> data;
+    for (int i = 0; i < 300; i++) data.emplace_back("k", "v" + std::to_string(i), i);
+    VectorSource src("s", std::move(data));
+    MapOperator map("upper", ToUpperCase());
+    FilterOperator filter("len", GreaterThan(0));
+    CollectSink sink("out");
+    RingBuffer out_buf(1024);
+
+    src.SetDownstreamInput(map.Input(), map.InputGate());
+    map.SetDownstreamInput(filter.Input(), filter.InputGate());
+    sink.SetUpstreamInput(&out_buf);
+    filter.SetDownstreamInput(&out_buf, sink.InputGate());
+
+    Pipeline pipeline;
+    pipeline.AddSource(&src);
+    pipeline.AddOperator(&map);
+    pipeline.AddOperator(&filter);
+    pipeline.AddSink(&sink);
+    CHECK(pipeline.Validate(), "validate");
+    pipeline.Start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    pipeline.Stop();
+
+    CHECK(sink.Count() == 300, "all 300 records arrived");
+    if (sink.Count() > 0) CHECK(sink.Collected()[0].value[0] == 'V', "map applied");
+    t_pass++;
+}
+
+// Window must fire exactly once, release its bucket afterwards (no unbounded
+// growth) and drop records that arrive after their window was already emitted.
+void test_window_fire_cleanup() {
+    TEST("Window fire+cleanup");
+    TimestampMs now = WallMs();
+    std::vector<Record> data;
+    data.emplace_back("k", "a", now - 500);
+    data.emplace_back("k", "b", now - 500);
+
+    WindowOperator window("w", WindowOperator::WindowType::TUMBLING, 200);
+    window.SetAggregator(CountAggregator());
+    VectorSource src("s", std::move(data));
+    CollectSink sink("out");
+    RingBuffer out_buf(64);
+
+    src.SetDownstreamInput(window.Input(), window.InputGate());
+    sink.SetUpstreamInput(&out_buf);
+    window.SetDownstreamInput(&out_buf, sink.InputGate());
+
+    Pipeline pipeline;
+    pipeline.AddSource(&src);
+    pipeline.AddOperator(&window);
+    pipeline.AddSink(&sink);
+    CHECK(pipeline.Validate(), "validate");
+    pipeline.Start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+    // Late record for the already-emitted window: must be dropped, never
+    // double-counted or re-fired.
+    window.Input()->TryPush(new Record("k", "late", now - 500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    pipeline.Stop();
+
+    CHECK(sink.Count() == 1, "fired exactly once");
+    CHECK(sink.Count() > 0 && sink.Collected()[0].value.find("=2") != std::string::npos, "count=2");
+    CHECK(window.WindowCount() == 0, "bucket reclaimed");
+    CHECK(window.DroppedLate() >= 1, "late dropped");
     t_pass++;
 }
 
@@ -133,8 +203,9 @@ int main() {
     test_ring_buffer(); test_ring_buffer_full(); test_backpressure();
     std::cout << "\n--- Functions ---\n";
     test_map_upper(); test_filter_by_length(); test_count_agg(); test_sum_agg(); test_avg_agg();
-    std::cout << "\n--- Operators ---\n";
-    test_collect_sink(); test_window_align(); test_flatmap_split(); test_vector_source();
+    std::cout << "\n--- Operators & Pipeline ---\n";
+    test_collect_sink(); test_flatmap_split(); test_vector_source();
+    test_pipeline_throughput(); test_window_fire_cleanup();
     std::cout << "\n=== " << t_pass << " pass, " << t_fail << " fail ===\n";
     return t_fail > 0 ? 1 : 0;
 }

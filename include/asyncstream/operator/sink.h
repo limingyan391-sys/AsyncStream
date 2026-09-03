@@ -2,11 +2,14 @@
 #define ASYNCSTREAM_OPERATOR_SINK_H
 #include "../core/types.h"
 #include <string>
-#include <thread>
+#include <vector>
 #include <atomic>
+#include <memory>
 
 namespace asyncstream {
 
+// Terminal consumer. Owns the backpressure gate for its input hop: upstream
+// producers acquire credit from InputGate() before pushing into Input().
 class Sink {
 public:
     explicit Sink(std::string name);
@@ -14,16 +17,15 @@ public:
     virtual void Consume(const Record& record) = 0;
     void Run();
     void Stop();
-    void SetUpstream(void* op) { upstream_ = op; }
     void SetUpstreamInput(RingBuffer* buf) { input_ = buf; }
     RingBuffer* Input() { return input_; }
+    BackpressureGate* InputGate() { return input_gate_.get(); }
     const std::string& Name() const { return name_; }
-    OperatorStatus Status() const { return status_; }
+    OperatorStatus Status() const { return status_.load(); }
 protected:
     std::string name_;
     RingBuffer* input_ = nullptr;
-    void* upstream_ = nullptr;
-    std::thread thread_;
+    std::unique_ptr<BackpressureGate> input_gate_;
     std::atomic<OperatorStatus> status_{OperatorStatus::INIT};
 };
 

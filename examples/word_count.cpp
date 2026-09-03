@@ -36,9 +36,8 @@ int main() {
         data.emplace_back("sentence", sentences[i % 10], now - 3000);
     }
 
-    // Wire stages: each operator reads from its own input buffer (Input());
-    // the upstream pushes directly into the downstream operator's buffer.
-    // The sink reads from a shared buffer that the window writes into.
+    // Wire stages. Each producer is told the downstream operator's input buffer
+    // AND its backpressure gate, so every hop is credit-bounded.
     VectorSource source("sentences", std::move(data));
     FlatMapOperator split("split", SplitWords());
     WindowOperator window("count", WindowOperator::WindowType::TUMBLING, 2000);
@@ -46,10 +45,10 @@ int main() {
     RingBuffer sink_buf(1024);
 
     window.SetAggregator(CountAggregator());
-    source.SetDownstreamInput(split.Input());
-    split.SetDownstreamInput(window.Input());
+    source.SetDownstreamInput(split.Input(), split.InputGate());
+    split.SetDownstreamInput(window.Input(), window.InputGate());
     sink.SetUpstreamInput(&sink_buf);
-    window.SetDownstreamInput(&sink_buf);
+    window.SetDownstreamInput(&sink_buf, sink.InputGate());
 
     Pipeline pipeline;
     pipeline.AddSource(&source);

@@ -7,6 +7,7 @@
 #include <memory>
 #include <atomic>
 #include <chrono>
+#include <thread>
 
 namespace asyncstream {
 using TimestampMs = int64_t;
@@ -76,6 +77,47 @@ public:
     virtual void Run() = 0;
     virtual void Stop() = 0;
 };
+
+// ---------------------------------------------------------------------------
+// Shared runtime helpers used by every stage (Source / Operator / Sink).
+//
+// A backpressure gate is bound to a single hop: the producer acquires credit
+// from the *downstream* gate before pushing into the downstream ring buffer,
+// and the consumer returns the credit as soon as it pops the record. This
+// bounds in-flight records on every hop regardless of producer speed.
+// ---------------------------------------------------------------------------
+
+inline void StreamSleep(int ms) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+inline bool AcquireCredit(BackpressureGate& gate, const std::atomic<OperatorStatus>& status) {
+    while (status.load(std::memory_order_relaxed) == OperatorStatus::RUNNING) {
+        if (gate.RequestCredit()) return true;
+        StreamSleep(1);
+    }
+    return false;
+}
+
+// Push a heap-allocated record into the downstream ring buffer, taking
+// ownership in every case. Returns true when the buffer accepted the record;
+// returns false when the stage stopped while waiting (the record is released).
+inline bool Emit(RingBuffer* buf, BackpressureGate* gate, Record* record,
+                 const std::atomic<OperatorStatus>& status) {
+    if (!buf) { delete record; return false; }
+    if (gate && !AcquireCredit(*gate, status)) { delete record; return false; }
+    while (status.load(std::memory_order_relaxed) == OperatorStatus::RUNNING) {
+        if (buf->TryPush(record)) return true;
+        StreamSleep(1);
+    }
+    if (gate) gate->ReturnCredit();
+    delete record;
+    return false;
+}
+
+inline void ReturnCredit(BackpressureGate* gate) {
+    if (gate) gate->ReturnCredit();
+}
 
 using SourceFunc = std::function<bool(Record&)>;
 

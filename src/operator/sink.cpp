@@ -1,30 +1,31 @@
 #include "../../include/asyncstream/operator/sink.h"
 #include <iostream>
-#include <thread>
-#include <chrono>
 
 namespace asyncstream {
 
-Sink::Sink(std::string name) : name_(std::move(name)) {}
+Sink::Sink(std::string name) : name_(std::move(name)) {
+    input_gate_ = std::make_unique<BackpressureGate>(64);
+}
 
 void Sink::Run() {
     status_.store(OperatorStatus::RUNNING);
-    thread_ = std::thread([this] {
-        while (status_.load() == OperatorStatus::RUNNING) {
-            if (!input_) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); continue; }
-            Record* r = nullptr;
-            while (input_->TryPop(&r)) {
-                if (r) { Consume(*r); delete r; }
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    Record* r = nullptr;
+    while (status_.load() == OperatorStatus::RUNNING) {
+        bool data = false;
+        while (input_ && input_->TryPop(&r)) {
+            data = true;
+            ReturnCredit(input_gate_.get());
+            if (!r) continue;
+            Consume(*r);
+            delete r; r = nullptr;
         }
-        status_.store(OperatorStatus::STOPPED);
-    });
+        if (!data) StreamSleep(1);
+    }
+    status_.store(OperatorStatus::STOPPED);
 }
 
 void Sink::Stop() {
     status_.store(OperatorStatus::STOPPED);
-    if (thread_.joinable()) thread_.join();
 }
 
 PrintSink::PrintSink(const std::string& name) : Sink(name) {}
